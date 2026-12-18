@@ -31,6 +31,9 @@ export const AppOptions = Schema.Struct({
     Schema.Struct({
       directory: Schema.optional(Schema.String),
       project: Schema.optional(Schema.Boolean),
+      // false skips the system and global config dirs, ~/.claude, and ~/.agents (see core `Config.Options`).
+      global: Schema.optional(Schema.Boolean),
+      system: Schema.optional(Schema.Union([Schema.Boolean, Schema.String])),
       claude: Schema.optional(Schema.Boolean),
       file: Schema.optional(Schema.String),
       content: Schema.optional(Schema.String),

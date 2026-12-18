@@ -96,6 +96,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
             ? Redacted.value(environmentPassword)
             : randomBytes(32).toString("base64url")
       if (!password) return yield* Effect.fail(new Error("Missing server password"))
+      const sources = yield* configSources(process.env)
       const instanceID = randomUUID()
       const transform = yield* WebUi.handler()
       const remote = { urls: [] as ReadonlyArray<string> }
@@ -120,25 +121,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
             file: process.env.OPENCODE_MODELS_PATH,
             fetch: !truthy(process.env.OPENCODE_DISABLE_MODELS_FETCH),
           },
-          config: {
-            directory: process.env.OPENCODE_CONFIG_DIR,
-            project: !truthy(
-              process.env.OPENCODE_CONFIG_PROJECT_DISABLE ?? process.env.OPENCODE_DISABLE_PROJECT_CONFIG,
-            ),
-            // Config reads .claude only for skills; CLAUDE.md is gated under instructions.
-            claude: !(
-              truthy(process.env.OPENCODE_DISABLE_CLAUDE_CODE) ||
-              truthy(process.env.OPENCODE_DISABLE_CLAUDE_CODE_SKILLS)
-            ),
-            file: process.env.OPENCODE_CONFIG,
-            content: process.env.OPENCODE_CONFIG_CONTENT,
-          },
-          instructions: {
-            claude: !(
-              truthy(process.env.OPENCODE_DISABLE_CLAUDE_CODE) ||
-              truthy(process.env.OPENCODE_DISABLE_CLAUDE_CODE_PROMPT)
-            ),
-          },
+          ...sources,
           windows: {
             gitbash: process.env.OPENCODE_GIT_BASH_PATH,
           },
@@ -239,6 +222,36 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
 function serviceURL(hostname: string, port: number) {
   return `http://${hostname.includes(":") ? `[${hostname}]` : hostname}:${port}`
 }
+
+/**
+ * Config and instruction sources for the server. `OPENCODE_CONFIG_CONTENT_ONLY` makes the inline
+ * `OPENCODE_CONFIG_CONTENT` the only file-free authority for embedded runtimes: system, global, project, `.claude`
+ * and `.agents` config and instructions are not discovered. It fails without non-empty content.
+ */
+export const configSources = Effect.fnUntraced(function* (env: Readonly<Record<string, string | undefined>>) {
+  const content = env.OPENCODE_CONFIG_CONTENT
+  if (truthy(env.OPENCODE_CONFIG_CONTENT_ONLY)) {
+    if (!content?.trim())
+      return yield* Effect.fail(new Error("OPENCODE_CONFIG_CONTENT_ONLY requires non-empty OPENCODE_CONFIG_CONTENT"))
+    return {
+      config: { directory: env.OPENCODE_CONFIG_DIR, project: false, global: false, system: false, claude: false, content },
+      instructions: { claude: false },
+    }
+  }
+  return {
+    config: {
+      directory: env.OPENCODE_CONFIG_DIR,
+      project: !truthy(env.OPENCODE_CONFIG_PROJECT_DISABLE ?? env.OPENCODE_DISABLE_PROJECT_CONFIG),
+      // Config reads .claude only for skills; CLAUDE.md is gated under instructions.
+      claude: !(truthy(env.OPENCODE_DISABLE_CLAUDE_CODE) || truthy(env.OPENCODE_DISABLE_CLAUDE_CODE_SKILLS)),
+      file: env.OPENCODE_CONFIG,
+      content,
+    },
+    instructions: {
+      claude: !(truthy(env.OPENCODE_DISABLE_CLAUDE_CODE) || truthy(env.OPENCODE_DISABLE_CLAUDE_CODE_PROMPT)),
+    },
+  }
+})
 
 function truthy(value?: string) {
   return value === "1" || value?.toLowerCase() === "true"
