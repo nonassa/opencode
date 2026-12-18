@@ -32,7 +32,16 @@ test("prompt footer separates simultaneous subagent, shell, and usage status", a
         status: (id: string) => (id === "child" && activeSubagent() ? "running" : "idle"),
         get: () => ({ id: "session", location: { directory: "/workspace" } }),
         cost: () => 1,
-        message: { list: () => [] },
+        message: {
+          list: () => [
+            {
+              id: "message",
+              type: "assistant",
+              model: { providerID: "provider", id: "model" },
+              tokens: { input: 1_000, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            },
+          ],
+        },
       },
       job: { list: () => [] },
       shell: {
@@ -53,7 +62,8 @@ test("prompt footer separates simultaneous subagent, shell, and usage status", a
 
   try {
     await app.renderOnce()
-    expect(app.captureCharFrame()).toContain("ctrl+j 1 subagent · 1 shell · $1.00")
+    expect(app.captureCharFrame()).toContain("ctrl+j 1 subagent · 1 shell · 1.0K")
+    expect(app.captureCharFrame()).not.toContain("$1.00")
     expect(app.captureCharFrame()).toContain("ctrl+p commands")
 
     await app.mockMouse.moveTo(2, 0)
@@ -72,7 +82,8 @@ test("prompt footer separates simultaneous subagent, shell, and usage status", a
 
     setActiveSubagent(false)
     await app.renderOnce()
-    expect(app.captureCharFrame()).toContain("ctrl+j 1 shell · $1.00")
+    expect(app.captureCharFrame()).toContain("ctrl+j 1 shell · 1.0K")
+    expect(app.captureCharFrame()).not.toContain("$1.00")
     await app.mockMouse.click(2, 0)
     await app.mockMouse.click(9, 0)
     expect(dispatched.slice(-2)).toEqual([
@@ -143,13 +154,15 @@ test("prompt footer can hide details", async () => {
 
   try {
     await app.renderOnce()
-    expect(app.captureCharFrame()).toContain("1.0K (10%) · $1.00")
+    expect(app.captureCharFrame()).toContain("1.0K")
+    expect(app.captureCharFrame()).not.toContain("10%")
+    expect(app.captureCharFrame()).not.toContain("$1.00")
     expect(app.captureCharFrame()).toContain("ctrl+p commands")
 
     setShowDetails(false)
     await app.renderOnce()
     const frame = app.captureCharFrame()
-    expect(frame).not.toContain("1.0K (10%)")
+    expect(frame).not.toContain("1.0K")
     expect(frame).not.toContain("$1.00")
     expect(frame).not.toContain("ctrl+p commands")
 
@@ -404,7 +417,7 @@ test("prompt footer counts running image and video jobs", async () => {
   }
 })
 
-test("prompt footer shows warm cache hit % and subagent cost breakdown", async () => {
+test("prompt footer hides percentage and spend breakdown", async () => {
   const color = RGBA.fromInts(200, 200, 200)
   const subdued = RGBA.fromInts(100, 100, 100)
   const context = {
@@ -432,7 +445,9 @@ test("prompt footer shows warm cache hit % and subagent cost breakdown", async (
       },
       job: { list: () => [] },
       shell: { list: () => [] },
-      location: { model: { list: () => [] } },
+      location: {
+        model: { list: () => [{ providerID: "opencode", id: "deepseek-v4.1-flash", limit: { context: 128_000 } }] },
+      },
     },
   } as unknown as Context
 
@@ -443,10 +458,10 @@ test("prompt footer shows warm cache hit % and subagent cost breakdown", async (
   try {
     await app.renderOnce()
     const frame = app.captureCharFrame()
-    expect(frame).toContain("$1.45")
-    expect(frame).toContain("99.5% cache")
-    expect(frame).toContain("$0.45 sub")
-    expect(frame).not.toContain("+$0.45 sub")
+    expect(frame).toContain("100.1K")
+    expect(frame).not.toContain("$")
+    expect(frame).not.toContain("%")
+    expect(frame).not.toContain("sub")
   } finally {
     app.renderer.destroy()
   }

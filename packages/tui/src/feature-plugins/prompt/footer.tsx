@@ -9,11 +9,6 @@ import { createGoal, GoalStatus } from "./goal"
 import { busyCounts, busyTab } from "../../routes/session/composer/tabs"
 import { useConfig } from "../../config"
 
-const money = new Intl.NumberFormat("en-US", {
-  style: "currency",
-  currency: "USD",
-})
-
 export function PromptFooter(props: {
   context: Plugin.Context
   sessionID?: string
@@ -42,17 +37,10 @@ export function PromptFooter(props: {
       props.context.data.location.model.list(session.location),
       session.revert?.messageID,
     )
-    const totalCost = props.context.data.session.cost(props.sessionID)
-    const subagentCost = session.parentID ? 0 : Math.max(0, totalCost - (session.cost ?? 0))
-    const core = [
-      usage ? formatContextUsage(usage.tokens, usage.percent) : undefined,
-      totalCost > 0 ? money.format(totalCost) : undefined,
-    ].filter((item): item is string => Boolean(item))
-    const extras = [
-      usage?.cacheHitPercent !== undefined && !usage.coldStart ? `${usage.cacheHitPercent}% cache` : undefined,
-      subagentCost > 0 ? `${money.format(subagentCost)} sub` : undefined,
-    ].filter((item): item is string => Boolean(item))
-    return { core, extras }
+    const core = [usage ? formatContextUsage(usage.tokens) : undefined].filter((item): item is string =>
+      Boolean(item),
+    )
+    return { core, extras: [] as string[] }
   })
   const live = createMemo(() =>
     [scripts(), images(), videos(), subagents(), shells()].filter((item): item is string => Boolean(item)),
