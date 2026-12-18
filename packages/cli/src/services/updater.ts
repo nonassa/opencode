@@ -413,6 +413,15 @@ const make = Effect.gen(function* () {
       retry: "Run the command above, then restart OpenCode.",
     })
 
+  // An embedded runtime (OPENCODE_CONFIG_CONTENT_ONLY) runs a binary its host application installed and verifies,
+  // so no OpenCode entry point may replace it.
+  const embedded = () => ["1", "true"].includes(process.env.OPENCODE_CONFIG_CONTENT_ONLY?.toLowerCase() ?? "")
+  const embeddedError = new UpgradeError({
+    title: "OpenCode is managed by its host application",
+    detail: "This copy runs embedded with a host-owned configuration, and the host installs and verifies its binary.",
+    retry: "Update the host application to get a newer OpenCode.",
+  })
+
   const managedMessage = (error: UpgradeError) => `${error.title}. Update it with ${error.command}`
 
   const managed = Effect.fnUntraced(function* (input?: string) {
@@ -481,6 +490,7 @@ const make = Effect.gen(function* () {
   }
 
   const upgrade = Effect.fnUntraced(function* (method: Method, input: string) {
+    if (embedded()) return yield* Effect.fail(embeddedError)
     if (!parseReleaseVersion(input)) return yield* Effect.fail(new Error(`Invalid version: ${input}`))
     const version = input.trim().replace(/^v/, "")
     const packageName =
@@ -635,6 +645,7 @@ const make = Effect.gen(function* () {
   })
 
   const install = Effect.fnUntraced(function* (version: string) {
+    if (embedded()) return yield* Effect.fail(embeddedError)
     const detected = yield* method()
     if (!detected) {
       yield* Effect.logWarning("update skipped: installation method not found")
@@ -660,6 +671,7 @@ const make = Effect.gen(function* () {
   })
 
   const check = Effect.fn("cli.updater.check")(function* () {
+    if (embedded()) return { type: "unavailable" as const, message: `${embeddedError.title}. ${embeddedError.retry}` }
     if (OPENCODE_LOCAL)
       return {
         type: "unavailable" as const,

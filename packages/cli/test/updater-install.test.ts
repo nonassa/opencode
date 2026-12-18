@@ -764,3 +764,26 @@ if (typeof OPENCODE_CLI_NAME === "string" && OPENCODE_CLI_NAME === "opencode2-no
     }),
   )
 }
+
+it.live("an embedded runtime refuses every upgrade before running an installer", () =>
+  Effect.gen(function* () {
+    const previous = process.env.OPENCODE_CONFIG_CONTENT_ONLY
+    process.env.OPENCODE_CONFIG_CONTENT_ONLY = "1"
+    try {
+      const test = yield* fixture()
+      const upgraded = yield* Effect.flip(test.updater.upgrade("npm", "2.3.4"))
+      const applied = yield* Effect.flip(test.updater.apply("2.3.4"))
+      const checked = yield* test.updater.check()
+      expect(upgraded).toBeInstanceOf(Updater.UpgradeError)
+      expect(applied).toBeInstanceOf(Updater.UpgradeError)
+      expect(checked).toEqual({
+        type: "unavailable",
+        message: "OpenCode is managed by its host application. Update the host application to get a newer OpenCode.",
+      })
+      expect(test.commands).toEqual([])
+    } finally {
+      if (previous === undefined) delete process.env.OPENCODE_CONFIG_CONTENT_ONLY
+      else process.env.OPENCODE_CONFIG_CONTENT_ONLY = previous
+    }
+  }),
+)
