@@ -53,7 +53,13 @@ it.live("global and project discovery off leaves only inline config", () =>
 
     expect(response.status).toBe(200)
     const documents = entries.filter((entry): entry is Config.Document => entry.type === "document")
-    expect(documents.map((document) => document.info.model)).toEqual([{ providerID: "inline", model: "model" }])
+    expect(
+      documents.map((document) =>
+        document.info.model
+          ? { providerID: String(document.info.model.providerID), model: String(document.info.model.model) }
+          : undefined,
+      ),
+    ).toEqual([{ providerID: "inline", model: "model" }])
     expect(entries.some((entry) => entry.type === "directory")).toBe(false)
   }),
 )
