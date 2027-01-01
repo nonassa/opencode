@@ -1,5 +1,6 @@
 import { expect } from "bun:test"
 import { Agent } from "@opencode/core/agent"
+import { Location } from "@opencode/core/location"
 import { Permission } from "@opencode/core/permission"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
@@ -8,7 +9,7 @@ import { Tool } from "@opencode/core/tool"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { durable, durablePhases, idempotent, isIdempotent, type Info } from "@opencode/schema/tool"
-import { Cause, Deferred, Effect, Exit, Fiber, Option, Schema } from "effect"
+import { Cause, Context, Deferred, Effect, Exit, Fiber, Option, Schema, Scope } from "effect"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
 
@@ -273,5 +274,61 @@ it.live("Promise tools infer codemode override schemas and pass info and codemod
       { tool: "execute", codemode: false, override: false },
       { tool: "shell_like", codemode: true, override: true },
     ])
+  }),
+)
+
+it.live("Promise tool wrappers preserve invocation fiber Location across async awaits even when plugin setup strips Location", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const tools = yield* Tool.Service
+    const expectedLocation = yield* Location.Service
+    let observedDirectory: string | undefined
+
+    yield* tools.transform((editor) =>
+      editor.add({
+        name: "located_native",
+        description: "Reads ambient Location.Service during execution",
+        input: Schema.Struct({ prompt: Schema.String }),
+        output: Schema.String,
+        options: { codemode: false },
+        execute: (input) =>
+          Effect.gen(function* () {
+            const loc = Option.getOrUndefined(yield* Effect.serviceOption(Location.Service))
+            observedDirectory = loc?.directory
+            return { output: `${input.prompt}:${loc?.directory ?? "missing"}`, content: "ok" }
+          }),
+      }),
+    )
+
+    const host = yield* PluginHost.make(plugins, "stripped-wrapper")
+    const activationScope = yield* Scope.make()
+    yield* Effect.addFinalizer(() => Scope.close(activationScope, Exit.void))
+    // Mirror Plugin.load (packages/core/src/plugin.ts): external plugin setup has no Location.Service in its fiber context.
+    yield* PluginPromise.fromPromise({
+      id: "stripped-wrapper",
+      async setup(context) {
+        await context.tool.transform((editor) =>
+          editor.update("located_native", (tool) => {
+            const nativeExecute = tool.execute
+            tool.execute = async (input, ctx) => {
+              await Promise.resolve()
+              return nativeExecute(input, ctx)
+            }
+          }),
+        )
+      },
+    })
+      .effect(host)
+      .pipe(Effect.updateContext((_context: Context.Context<never>) => Context.make(Scope.Scope, activationScope)))
+
+    const snapshot = yield* tools.snapshot()
+    const result = yield* snapshot.execute({
+      sessionID: Session.ID.make("ses_promise_location"),
+      agent: Agent.ID.make("build"),
+      messageID: SessionMessage.ID.make("msg_promise_location"),
+      call: { type: "tool-call", id: "call_located", name: "located_native", input: { prompt: "hello" } },
+    })
+    expect(observedDirectory).toBe(expectedLocation.directory)
+    expect(result.output).toBe(`hello:${expectedLocation.directory}`)
   }),
 )

@@ -1,13 +1,22 @@
 import { describe, expect } from "bun:test"
-import { Deferred, Effect, Exit, Fiber } from "effect"
+import { Context, Deferred, Effect, Exit, Fiber, Layer, Scope } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Bus } from "@opencode/core/bus"
 import { Form } from "@opencode/core/form"
+import { Location } from "@opencode/core/location"
+import { AbsolutePath } from "@opencode/schema/schema"
+import { Project } from "@opencode/schema/project"
 import { SessionSchema } from "@opencode/core/session/schema"
 import { testEffect } from "./lib/effect"
 
-const forms = AppNodeBuilder.build(LayerNode.group([Bus.node, Form.node]))
+const testDirectory = AbsolutePath.make("/tmp/opencode-form-test")
+const testLocation = Layer.succeed(Location.Service, {
+  directory: testDirectory,
+  workspaceID: undefined,
+  project: { id: Project.ID.make("proj_form_test"), directory: testDirectory, canonical: testDirectory },
+})
+const forms = AppNodeBuilder.build(LayerNode.group([Bus.node, Form.node]), [Location.node.replace(testLocation)])
 const it = testEffect(forms)
 
 const formID = Form.ID.create("frm_test")
@@ -352,6 +361,39 @@ describe("Form", () => {
       yield* unsubscribe
       yield* service.reply({ id: formID, answer: { name: "Ava" } })
       expect(yield* service.state(formID)).toEqual({ status: "answered", answer: { name: "Ava" } })
+    }),
+  )
+
+  it.effect("publishes Form.Event.Created with the Location that built Form.layer even when called without ambient Location.Service", () =>
+    Effect.gen(function* () {
+      const bus = yield* Bus.Service
+      const directory = AbsolutePath.make("/tmp/opencode-form-location-test")
+      const locationLayer = Layer.succeed(Location.Service, {
+        directory,
+        workspaceID: undefined,
+        project: { id: Project.ID.make("proj_form_loc"), directory, canonical: directory },
+      })
+      const locatedFormScope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(locatedFormScope, Exit.void))
+      const locatedCtx = yield* Layer.buildWithScope(
+        Layer.fresh(Form.layer).pipe(Layer.provide(Layer.merge(Layer.succeed(Bus.Service, bus), locationLayer))),
+        locatedFormScope,
+      )
+      const locatedForms = Context.get(locatedCtx, Form.Service)
+
+      let seenLocation: { readonly directory: string; readonly workspaceID?: string } | undefined
+      const unsubscribe = yield* bus.listen((event) =>
+        event.type === Form.Event.Created.type
+          ? Effect.sync(() => {
+              seenLocation = event.location
+            })
+          : Effect.void,
+      )
+      yield* Effect.addFinalizer(() => unsubscribe)
+
+      // Call create without Location.Service in the calling fiber context (as occurs from stripped plugin runtimes).
+      yield* locatedForms.create(input)
+      expect(seenLocation).toEqual({ directory })
     }),
   )
 })

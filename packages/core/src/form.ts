@@ -4,6 +4,7 @@ import { Form } from "@opencode/schema/form"
 import { Cache, Context, Deferred, Duration, Effect, Exit, Layer, Option, Schema, Stream } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Bus } from "./bus.js"
+import { Location } from "./location.js"
 import { SessionEvent } from "./session/event.js"
 import { InteractionSettlement } from "./session/interaction-settlement.js"
 
@@ -107,6 +108,10 @@ export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const bus = yield* Bus.Service
+    const serviceLocation = Option.getOrUndefined(yield* Effect.serviceOption(Location.Service))
+    const publishOptions = serviceLocation
+      ? { location: { directory: serviceLocation.directory, workspaceID: serviceLocation.workspaceID } }
+      : undefined
     let closed = false
     const forms = yield* Cache.makeWith<ID, Entry>(
       () => Effect.die(new Error("Form cache must be used via set/getSuccess, never get")),
@@ -144,7 +149,9 @@ export const layer = Layer.effect(
             deferred: yield* Deferred.make<TerminalState>(),
           }
           yield* Cache.set(forms, id, entry)
-          yield* bus.publish(Form.Event.Created, { form }).pipe(Effect.onError(() => Cache.invalidate(forms, id)))
+          yield* bus
+            .publish(Form.Event.Created, { form }, publishOptions)
+            .pipe(Effect.onError(() => Cache.invalidate(forms, id)))
           if (closed) yield* cancel(id).pipe(Effect.orDie)
           return form
         }),
@@ -187,11 +194,15 @@ export const layer = Layer.effect(
           const invalid = validateAnswer(entry.form.fields, input.answer)
           if (invalid) return yield* new InvalidAnswerError({ id: input.id, message: invalid })
           const next: TerminalState = { status: "answered", answer: input.answer }
-          yield* bus.publish(Form.Event.Replied, {
-            id: input.id,
-            sessionID: entry.form.sessionID,
-            answer: input.answer,
-          })
+          yield* bus.publish(
+            Form.Event.Replied,
+            {
+              id: input.id,
+              sessionID: entry.form.sessionID,
+              answer: input.answer,
+            },
+            publishOptions,
+          )
           yield* Cache.set(forms, input.id, { ...entry, state: next })
           yield* Deferred.succeed(entry.deferred, next)
         }),
@@ -207,7 +218,7 @@ export const layer = Layer.effect(
             status: "cancelled",
             ...(options?.message === undefined ? {} : { message: options.message }),
           }
-          yield* bus.publish(Form.Event.Cancelled, { id, sessionID: entry.form.sessionID })
+          yield* bus.publish(Form.Event.Cancelled, { id, sessionID: entry.form.sessionID }, publishOptions)
           yield* Cache.set(forms, id, { ...entry, state: next })
           yield* Deferred.succeed(entry.deferred, next)
         }),
@@ -239,7 +250,7 @@ export const layer = Layer.effect(
   }),
 )
 
-export const node = makeLocationNode({ service: Service, layer, deps: [Bus.node] })
+export const node = makeLocationNode({ service: Service, layer, deps: [Bus.node, Location.node] })
 
 export function validateAnswer(form: ReadonlyArray<Form.Field>, answer: Answer) {
   const fields = new Map(form.map((field) => [field.key, field] as const))

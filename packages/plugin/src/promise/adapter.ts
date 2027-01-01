@@ -1,9 +1,10 @@
+import { AsyncLocalStorage } from "node:async_hooks"
 import { Session } from "@opencode/schema/session"
 import { Tool } from "@opencode/schema/tool"
 import type { Rpc } from "@opencode/schema/rpc"
 import type { OpenCodeEvent } from "@opencode/client"
 import type { RpcCallOptions, RpcEventPayload, SelectedEvent, SubscribeOptions } from "@opencode/client/promise/api"
-import { Effect, Schema, SchemaAST, Stream } from "effect"
+import { Context, Effect, Schema, SchemaAST, Stream } from "effect"
 import type { Scope } from "effect"
 import { HttpApiEndpoint, HttpApiSchema } from "effect/http-api"
 import { define } from "../effect/plugin.js"
@@ -28,6 +29,7 @@ interface CompiledEndpoint {
 }
 
 const compiledEndpoints = new WeakMap<object, CompiledEndpoint>()
+const invocationContext = new AsyncLocalStorage<Context.Context<never>>()
 const JsonInput = Schema.fromJsonString(Schema.Unknown)
 const isMissingSession = Schema.is(
   Schema.Struct({ _tag: Schema.Literal("Session.NotFoundError"), sessionID: Session.ID }),
@@ -262,7 +264,7 @@ export function fromPromise(plugin: Plugin) {
         const promiseExecutor =
           (execute: Tool.Info["execute"]): Info["execute"] =>
           (input, context) =>
-            Effect.runPromiseWith(runtime)(
+            Effect.runPromiseWith(invocationContext.getStore() ?? runtime)(
               execute(input, {
                 ...context,
                 progress: (update) => Effect.promise(() => context.progress(update)),
@@ -789,34 +791,41 @@ const toolError = (error: unknown) =>
     : new Tool.Error({ message: error instanceof Error ? error.message : String(error), error })
 
 const executePromiseTool = (tool: Info, input: any, context: Tool.Context) =>
-  Effect.tryPromise({
-    try: (interrupted) => {
-      // `signal` aborts when the call is interrupted, and also when the user stops the call once the tool has read
-      // it. Reading it awaits `cancel`, which tells the step this tool stops on its own instead of being interrupted.
-      const stopped = new AbortController()
-      const finished = new AbortController()
-      const signal = AbortSignal.any([interrupted, stopped.signal])
-      // `cancel` stays out of the promise context; promise tools stop through `signal`.
-      const { cancel, ...rest } = context
-      let listening = false
-      const listen = () => {
-        if (listening || !cancel) return
-        listening = true
-        Effect.runPromise(cancel, { signal: AbortSignal.any([interrupted, finished.signal]) }).then(
-          () => stopped.abort(),
-          () => {},
+  Effect.flatMap(Effect.context<never>(), (callerContext) =>
+    Effect.tryPromise({
+      try: (interrupted) => {
+        // `signal` aborts when the call is interrupted, and also when the user stops the call once the tool has read
+        // it. Reading it awaits `cancel`, which tells the step this tool stops on its own instead of being interrupted.
+        const stopped = new AbortController()
+        const finished = new AbortController()
+        const signal = AbortSignal.any([interrupted, stopped.signal])
+        // `cancel` stays out of the promise context; promise tools stop through `signal`.
+        const { cancel, ...rest } = context
+        let listening = false
+        const listen = () => {
+          if (listening || !cancel) return
+          listening = true
+          Effect.runPromiseWith(callerContext)(cancel, {
+            signal: AbortSignal.any([interrupted, finished.signal]),
+          }).then(
+            () => stopped.abort(),
+            () => {},
+          )
+        }
+        return invocationContext.run(callerContext, () =>
+          Promise.resolve(
+            tool.execute(input, {
+              ...rest,
+              get signal() {
+                listen()
+                return signal
+              },
+              progress: (update) =>
+                Effect.runPromiseWith(callerContext)(context.progress(update), { signal: interrupted }),
+            }),
+          ).finally(() => finished.abort()),
         )
-      }
-      return Promise.resolve(
-        tool.execute(input, {
-          ...rest,
-          get signal() {
-            listen()
-            return signal
-          },
-          progress: (update) => Effect.runPromise(context.progress(update), { signal: interrupted }),
-        }),
-      ).finally(() => finished.abort())
-    },
-    catch: toolError,
-  })
+      },
+      catch: toolError,
+    }),
+  )

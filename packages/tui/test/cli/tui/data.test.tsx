@@ -2625,6 +2625,57 @@ test("tracks global forms by location", async () => {
   }
 })
 
+test("stores session-scoped form.created even without event.location while ignoring unlocated global forms", async () => {
+  const events = createEventStream()
+  const calls = createFetch(undefined, events)
+  let data!: ReturnType<typeof useData>
+  let client!: ReturnType<typeof useClient>
+
+  function Probe() {
+    data = useData()
+    client = useClient()
+    return <box />
+  }
+
+  const app = await testRender(() => (
+    <TestTuiContexts>
+      <ClientProvider api={createApi(calls.fetch)}>
+        <ProjectProvider>
+          <DataProvider>
+            <Probe />
+          </DataProvider>
+        </ProjectProvider>
+      </ClientProvider>
+    </TestTuiContexts>
+  ))
+
+  try {
+    await wait(() => client.connection.status() === "connected")
+    events.emit({
+      id: "evt_form_created_unlocated_global",
+      created: 0,
+      type: "form.created",
+      data: {
+        form: { id: "frm_unlocated_global", sessionID: "global", title: "Global input", fields: formFields },
+      },
+    })
+    events.emit({
+      id: "evt_form_created_unlocated_session",
+      created: 1,
+      type: "form.created",
+      data: {
+        form: { id: "frm_unlocated_session", sessionID: "ses_unlocated", title: "Questions", fields: formFields },
+      },
+    })
+
+    await wait(() => data.session.form.list("ses_unlocated")?.length === 1)
+    expect(data.session.form.list("ses_unlocated")?.map((form) => form.id)).toEqual(["frm_unlocated_session"])
+    expect(data.session.form.list("global", { directory }) ?? []).toEqual([])
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
 test("syncs global forms once for each requested location", async () => {
   const events = createEventStream()
   const requests: URL[] = []
